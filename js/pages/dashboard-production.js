@@ -1,12 +1,12 @@
 import { logout } from '../auth.js';
 import { escapeHtml, getInitials } from '../utils.js';
+import { bannerUmum } from '../koneksi.js';
 
 export function renderDashboardProduction(container, profile) {
   const role = profile.peran === 'dosen' ? 'Dosen pengajar' : 'Mahasiswa';
   const namaMentah = profile.nama || 'Pengguna';
   const nama = escapeHtml(namaMentah);
-  // Inisial dihitung dari nama mentah, baru di-escape (sebelumnya dihitung dari
-  // teks yang sudah di-escape sehingga nama berawalan "&" atau "<" menghasilkan inisial salah).
+  // Inisial dihitung dari nama mentah, baru di-escape.
   const initials = escapeHtml(getInitials(namaMentah));
   const nilaiLabel = profile.peran === 'dosen' ? 'Penilaian' : 'Nilai saya';
 
@@ -32,6 +32,7 @@ export function renderDashboardProduction(container, profile) {
           <div><h1 class="header-page-title">Dashboard</h1></div>
           <div class="header-right"><span class="demo-pill">PRODUCTION</span><span class="avatar">${initials}</span></div>
         </header>
+        ${bannerUmum()}
         <div class="workspace-context eyebrow">LINGKUNGAN PRODUKSI</div><section class="welcome-banner">
           <div><span class="eyebrow light">${role.toUpperCase()}</span><h2>Assalamu’alaikum, ${nama}.</h2><p>Selamat datang di ruang belajar digital Alima App.</p></div>
           <div class="welcome-arabic" lang="ar" dir="rtl">مَرْحَبًا بِكُمْ</div>
@@ -62,6 +63,6 @@ export function renderDashboardProduction(container, profile) {
     menuButton.setAttribute('aria-expanded', String(open));
   });
   backdrop.addEventListener('click', closeMenu);
-  container.querySelectorAll('.sidebar a').forEach(link => link.addEventListener('click', closeMenu));
+  container.querySelectorAll('.sidebar a').forEach((link) => link.addEventListener('click', closeMenu));
   container.querySelector('#btn-logout').addEventListener('click', logout);
 }
