@@ -2,6 +2,20 @@
 
 Format: tanggal — perubahan — status verifikasi.
 
+## 2026-11-29 — Fallback sesi tab dan placeholder koneksi
+
+Keputusan: `adr/0003-fallback-sesi-dan-placeholder.md`. Penjelasan: `FALLBACK_DAN_KONEKSI.md`.
+
+- Added: `js/teks.js` (teks tampilan lokal), `js/pengaturan.js`, `js/koneksi.js`, `js/sesi-cache.js`, `js/data.js`, dan uji otomatis di `tests/`.
+- Changed: pustaka Supabase dimuat malas dengan batas waktu; halaman login/daftar tampil tanpa jaringan bila tidak ada sesi tersimpan. Sebelumnya CDN yang gagal membuat seluruh aplikasi kosong.
+- Changed: `kelas.js` dan `materi.js` mengambil data lewat `js/data.js`.
+- Added: bila internet/Supabase gagal (jaringan, timeout, 5xx/408/429), halaman menampilkan data terakhir dari sesi tab pengguna (mode baca saja) dengan banner; data sensitif (anggota, file) diganti placeholder; operasi tulis dinonaktifkan.
+- Changed: cache profil dipindah dari `localStorage` ke memori dan `sessionStorage` per tab; dibuang saat logout dan saat pengguna berganti.
+- Changed: tombol "Coba lagi" menjalankan ulang router, bukan memuat ulang halaman.
+- Security: 401/403 dan galat lain tidak pernah diganti data cache; data sensitif dan signed URL tidak pernah disimpan; tidak ada data pengguna di repo.
+- Breaking: kunci sesi Supabase Auth diganti menjadi `alima-auth`; pengguna yang sedang login harus masuk sekali lagi.
+- Verification: 30 uji otomatis lulus dengan klien Supabase palsu; **belum** diuji di browser dan Supabase aktual.
+
 ## 2026-11-26 — Audit bug dan perbaikan
 
 Rincian lengkap: `docs/BUG_AUDIT_2026-11-26.md`.

@@ -56,8 +56,17 @@ Validasi pada frontend berguna untuk pengalaman pengguna, tetapi aturan keamanan
 - Nama profil dapat diubah oleh mahasiswa sendiri dan ditampilkan ke dosen, jadi dianggap tidak tepercaya.
 - URL eksternal wajib melewati `safeHttpUrl()` (hanya `http:`/`https:`) dan tautan `target="_blank"` memakai `rel="noopener noreferrer"`.
 - Peran tidak dikirim dari klien saat pendaftaran; database selalu membuat akun baru sebagai `mahasiswa`. Akun dosen dibuat/diubah administrator.
-- Cache profil di `localStorage` hanya untuk tampilan UI dan kedaluwarsa 10 menit; jangan dipakai untuk keputusan keamanan.
+- Profil di memori kedaluwarsa 10 menit dan hanya untuk tampilan UI; jangan dipakai untuk keputusan keamanan. Penunjuk profil sesi (`sessionStorage`) berisi id, nama, dan peran saja, tanpa email.
 - Berkas alat bantu (`debug-panel.html`, `performance-panel.html`) tidak boleh ikut di-deploy ke produksi.
+
+### Fallback sesi tab (ADR-0003)
+
+- Cache sesi memakai `sessionStorage` (hilang saat tab ditutup) dan kunci memuat id pengguna. Cache dibuang saat logout, login baru, dan saat pengguna berganti di tab yang sama.
+- Hanya data non-sensitif yang boleh dicache: daftar kelas dan daftar materi. **Dilarang dicache:** nilai, jawaban, kunci jawaban, nama/email orang lain, signed URL, token.
+- Skrip di halaman yang sama dapat membaca `sessionStorage`. Karena itu disiplin `escapeHtml()` dan `safeHttpUrl()` menjadi syarat wajib, dan data sensitif tidak disimpan sama sekali.
+- Fallback tidak boleh mengubah keputusan otorisasi: tidak ada login atau peran lokal, dan status 401/403 tidak pernah diganti data cache.
+- Sakelar `fallbackSesi` di `js/pengaturan.js` mematikan seluruh fallback bila ditemukan masalah.
+- Repo tidak boleh berisi data pengguna atau data contoh yang menyerupai data nyata.
 
 ## 8. Daftar uji keamanan sebelum rilis
 
@@ -76,6 +85,9 @@ Validasi pada frontend berguna untuk pengalaman pengguna, tetapi aturan keamanan
 - [ ] RPC `insert_dummy_profile` (bila ada) tidak dapat dipanggil dari client.
 - [ ] Nama profil berisi tag HTML tampil sebagai teks biasa di halaman dosen.
 - [ ] Tautan materi dengan skema `javascript:` ditolak.
+- [ ] Setelah logout, `sessionStorage` tidak memuat kunci berawalan `alima:sesi:`.
+- [ ] Saat offline, daftar anggota kelas menampilkan placeholder, bukan nama/email dari cache.
+- [ ] Dalam mode koneksi terbatas, tidak ada data dari pengguna lain yang tampil setelah berganti akun di tab yang sama.
 
 ## 9. Backup dan pemulihan
 
@@ -83,4 +95,4 @@ Paket Supabase gratis yang tercatat tidak menyediakan backup otomatis. Lakukan e
 
 ## Isolasi lingkungan
 
-Demo tidak boleh mengakses project Supabase. Produksi tidak boleh memuat `dummy-data.js` sebagai fallback autentikasi/data. Tidak ada pemilih mode di UI. URL dan publishable/anon key produksi disuntikkan oleh workflow; service-role key dilarang di frontend. Kebijakan RLS tetap menjadi batas keamanan utama dan harus diuji dengan akun berbeda. Pastikan akun demo (`@alima.test`) tidak ada di project Supabase produksi.
+Demo tidak boleh mengakses project Supabase. Produksi tidak boleh memuat `dummy-data.js` sebagai fallback autentikasi/data; satu-satunya fallback yang sah adalah data terakhir dari sesi tab pengguna sendiri. Tidak ada pemilih mode di UI. URL dan publishable/anon key produksi disuntikkan oleh workflow; service-role key dilarang di frontend. Kebijakan RLS tetap menjadi batas keamanan utama dan harus diuji dengan akun berbeda. Pastikan akun demo (`@alima.test`) tidak ada di project Supabase produksi.

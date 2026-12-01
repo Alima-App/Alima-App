@@ -1,86 +1,70 @@
-# Lingkungan Demo dan Produksi
+# Lingkungan Live (Produksi)
+
+> Dokumen ini menggantikan versi sebelumnya yang membahas dua lingkungan (demo dan produksi). Branch `realese` hanya berisi versi live. Keputusan dan konsekuensinya dicatat di [`adr/0002-live-only-release-branch.md`](adr/0002-live-only-release-branch.md).
 
 ## Keputusan deployment
 
-Alima App menggunakan **satu repository sumber**: `Alima-App/Alima-App`.
-
 | Lingkungan | Branch sumber | Hosting | Backend |
 |---|---|---|---|
-| Demo | `main` | GitHub Pages | Data simulasi lokal |
-| Produksi | `release` | BiznetGio NEO Web Hosting | Supabase produksi |
+| Live | `realese` | **Belum final**: GitHub Pages (sumber branch `realese`) atau BiznetGio. Perlu dikonfirmasi pemilik repo | Supabase produksi |
+| Demo (jika masih dipertahankan) | `main` | GitHub Pages | Data simulasi lokal; tidak ada di branch ini |
 
-Alamat demo saat ini: https://alima-app.github.io/Alima-App/
+Catatan nama branch: ejaan saat ini `realese`. Branch dapat diganti nama menjadi `release` di pengaturan GitHub; setelah itu sumber hosting dan referensi di dokumen perlu disesuaikan.
 
-Produksi menggunakan hosting BiznetGio. Domain khusus tidak menjadi kebutuhan saat ini; gunakan alamat bawaan hosting jika tersedia. Ketersediaan dan format alamat bawaan perlu dikonfirmasi di panel/dukungan BiznetGio sebelum rilis.
+## Prinsip
 
-## Prinsip pemisahan
+- Branch live tidak berisi `dummy-data.js`, provider demo, halaman demo, atau alat pengembang (`debug-panel.html`, `performance-panel.html`).
+- Tidak ada fallback ke data dummy. Konfigurasi kosong harus membuat aplikasi berhenti dengan pesan error.
+- Saat internet atau Supabase bermasalah, aplikasi hanya menampilkan data terakhir dari sesi tab pengguna (mode baca saja) dan placeholder untuk data sensitif. Lihat [`FALLBACK_DAN_KONEKSI.md`](FALLBACK_DAN_KONEKSI.md).
+- Tidak ada pemilih mode pada UI.
+- `js/deployment-config.js` berisi URL project Supabase dan **publishable/anon key**. Key ini memang dirancang terlihat di browser; keamanannya bergantung pada RLS yang benar. Service-role/secret key dilarang di frontend, repository, issue, dan log.
+- Data akun contoh (`@alima.test`) tidak boleh ada di project Supabase produksi.
 
-- **Demo** menggunakan provider lokal `js/providers/demo-auth.js` dan `dummy-data.js`. Jalur aktif demo tidak boleh mengimpor atau menginisialisasi Supabase SDK.
-- **Produksi** menggunakan `js/providers/supabase-auth.js`, Supabase Auth, database, RLS, dan Storage. Tidak boleh fallback ke data dummy saat Supabase gagal.
-- Mode dipilih ketika deployment membangkitkan `js/deployment-config.js`; tidak ada switch mode pada UI.
-- File konfigurasi yang dilacak di Git harus tetap aman dengan default `demo` tanpa kredensial.
-- Jangan pernah menaruh Supabase service-role/secret key pada frontend. Hanya publishable/anon key yang boleh digunakan di browser, dengan RLS yang benar.
+## Bentuk `js/deployment-config.js`
 
-## Alur branch
+```js
+export const deployment = Object.freeze({
+  mode: 'production',
+  supabaseUrl: 'https://<project-ref>.supabase.co',
+  supabaseAnonKey: '<publishable-atau-anon-key>'
+});
+```
 
-1. Pengembangan dan demo berjalan dari `main`.
-2. Setiap perubahan yang akan dirilis ke pengguna nyata dipromosikan secara terkontrol ke branch `release`.
-3. Branch `release` menjadi sumber deployment produksi ke BiznetGio.
-4. Jangan menggabungkan perubahan ke produksi sebelum pemeriksaan fungsional, keamanan, dan konfigurasi selesai.
+Kolom `mode` tidak lagi dibaca kode mana pun di branch ini dan boleh dihapus.
 
-Branch `release` belum dianggap tersedia sampai benar-benar dibuat di GitHub. Workflow deployment juga belum dianggap aktif sebelum file workflow ditambahkan, secrets dikonfigurasi, dan eksekusi berhasil.
+## Langkah go-live
 
-## Konfigurasi yang diperlukan
+1. **Backup** database Supabase (paket gratis tidak punya backup otomatis).
+2. **Jalankan migrasi** `supabase/migrations/20261126090000_harden_answers_grading_storage.sql` di SQL Editor, setelah membandingkan skema, grant, policy, dan bucket aktual. Baca pesan `NOTICE` (duplikat kode kelas, helper `insert_dummy_profile`). Migrasi berhenti dengan pesan jelas bila kolom `tugas.batas_waktu` atau `jawaban.nilai` tidak ada.
+3. **Supabase Auth → URL configuration:** isi Site URL dan Redirect URLs dengan alamat situs live agar tautan konfirmasi email berfungsi.
+4. **Buat akun dosen.** Daftar lewat aplikasi, lalu jalankan di SQL Editor (ganti emailnya):
+   ```sql
+   update public.profiles set peran = 'dosen' where email = 'email-dosen@contoh.com';
+   ```
+5. **Atur hosting.**
+   - *GitHub Pages:* Settings → Pages → pilih branch `realese` sebagai sumber.
+   - *BiznetGio:* konfirmasi dulu metode upload yang didukung paket (FTPS/SFTP), lalu buat workflow deploy. Workflow ini belum ada di repository.
+6. **Jalankan** [`GO_LIVE_CHECKLIST.md`](GO_LIVE_CHECKLIST.md).
+7. **Informasikan pengguna** bahwa mereka perlu masuk sekali lagi setelah rilis ini: kunci sesi Supabase Auth diganti menjadi `alima-auth` (`js/pengaturan.js`).
 
-### Demo — GitHub Pages
+## Secrets untuk workflow
 
-- Aktifkan GitHub Pages untuk repository ini.
-- Gunakan GitHub Actions atau konfigurasi Pages yang konsisten untuk menerbitkan isi branch `main`.
-- Build demo harus menghasilkan `js/deployment-config.js` dengan mode `demo` dan kredensial Supabase kosong.
-- Pastikan URL demo tetap sesuai konfigurasi GitHub Pages repository.
+| Nama | Jenis | Dipakai oleh | Keterangan |
+|---|---|---|---|
+| `SUPABASE_URL` | Secret/Variable | `ping.yml` | URL project Supabase |
+| `SUPABASE_KEY` | Secret | `ping.yml` | Publishable/anon key, **bukan** service-role |
+| `FTP_HOST`, `FTP_USERNAME`, `FTP_PASSWORD`, `FTP_TARGET_DIR` | Secret/Variable | Workflow BiznetGio (belum ada) | Hanya bila memilih BiznetGio; gunakan FTPS |
 
-### Produksi — BiznetGio
+Jangan menambahkan nilai secrets ke repository, issue, dokumentasi publik, atau log.
 
-Sebelum workflow FTPS/SFTP dibuat dan dijalankan, konfirmasi metode deployment yang didukung paket hosting dan siapkan GitHub Environment bernama `production`.
+## Kondisi implementasi saat ini (diperiksa 29 November 2026)
 
-Secrets/variables yang dibutuhkan workflow (nama final mengikuti metode upload yang didukung BiznetGio):
-
-| Nama | Jenis | Keterangan |
-|---|---|---|
-| `SUPABASE_URL` | Variable | URL project Supabase produksi |
-| `SUPABASE_ANON_KEY` | Secret | Publishable/anon key, bukan service-role |
-| `FTP_HOST` | Secret | Host FTP/FTPS dari BiznetGio |
-| `FTP_USERNAME` | Secret | Username deployment |
-| `FTP_PASSWORD` | Secret | Password deployment |
-| `FTP_TARGET_DIR` | Variable | Direktori web root yang ditetapkan BiznetGio |
-
-Jangan menambahkan nilai secrets ke repository, issue, dokumentasi publik, atau log. Gunakan FTPS jika tersedia; jangan mengirim kredensial melalui koneksi FTP tanpa enkripsi.
-
-### Konfigurasi produksi saat build
-
-File `js/deployment-config.js` untuk build produksi harus berisi mode `production`, `SUPABASE_URL`, dan `SUPABASE_ANON_KEY`. Gunakan script build/deployment yang tervalidasi; jangan mengubah file konfigurasi tracked secara permanen menjadi mode produksi.
-
-## Kondisi implementasi saat ini
-
-- Provider demo dan Supabase sudah dipisahkan melalui dynamic import pada `js/auth.js`.
-- Klien Supabase menolak inisialisasi jika mode bukan `production` atau konfigurasi kosong.
-- `js/deployment-config.js` yang ada di branch `main` saat ini menggunakan mode `demo`.
-- Repository saat ini baru memiliki workflow `.github/workflows/ping.yml`; workflow deploy demo dan produksi belum tersedia.
-- Branch yang terverifikasi saat pemeriksaan terakhir hanya `main`. Branch `release` belum dibuat.
-- Deployment produksi ke BiznetGio belum dijalankan dan belum diverifikasi.
-
-## Pengujian sebelum rilis
-
-1. Demo dapat dibuka dan login dengan akun demo; data demo tidak menyentuh Supabase.
-2. Network tab demo tidak menunjukkan request ke project Supabase dan tidak memuat SDK Supabase.
-3. Produksi hanya memakai project Supabase produksi dan tidak menggunakan akun/data demo.
-4. Konfigurasi produksi kosong harus gagal tertutup, bukan beralih ke dummy.
-5. Dosen hanya dapat mengelola data sesuai kewenangannya.
-6. Mahasiswa hanya dapat membaca kelas, materi, tugas, jawaban, dan nilai yang menjadi haknya.
-7. Kunci jawaban tidak pernah dikirim ke browser mahasiswa.
-8. Uji tampilan pada ponsel dan desktop.
-9. Pastikan secret/service-role key tidak muncul di bundle, repository, atau log.
+- Branch `realese` ada; `js/deployment-config.js` bermode `production` dengan URL dan publishable key terisi.
+- File demo sudah dihapus dari root dan `js/pages/`; `js/auth.js`, `js/router.js`, dan `js/providers/supabase-client.js` sudah versi live-only.
+- Workflow yang ada hanya `.github/workflows/ping.yml`; workflow deploy belum tersedia.
+- **Belum diverifikasi:** sumber GitHub Pages yang aktif, apakah migrasi SQL sudah dijalankan, konfigurasi Auth Supabase, dan perilaku aplikasi di browser.
+- Di `js/` terdapat file `supabase-client.js` yang tidak diimpor siapa pun (salinan yang terletak di folder salah). Sebaiknya dihapus; yang dipakai adalah `js/providers/supabase-client.js`.
 
 ## Catatan kapasitas dan biaya
 
-Hosting BiznetGio digunakan untuk menyajikan frontend statis; database, autentikasi, dan penyimpanan file tetap ditangani Supabase. Kelayakan untuk sekitar 500 mahasiswa tetap perlu diuji melalui skenario akses bersamaan dan pemantauan kuota Supabase. Keberhasilan hosting statis saja tidak membuktikan kapasitas keseluruhan aplikasi.
+Hosting hanya menyajikan frontend statis; database, autentikasi, dan penyimpanan file ditangani Supabase. Kelayakan untuk sekitar 500 mahasiswa perlu diuji melalui skenario akses bersamaan dan pemantauan kuota Supabase. Keberhasilan hosting statis saja tidak membuktikan kapasitas keseluruhan aplikasi.
