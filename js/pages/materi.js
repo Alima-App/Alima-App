@@ -1,8 +1,12 @@
-import { supabase } from '../supabase.js';
 import { getProfile } from '../auth.js';
 import { escapeHtml, safeHttpUrl } from '../utils.js';
+import { teks } from '../teks.js';
+import { bannerKoneksi, kerangkaDaftar, bacaSaja } from '../koneksi.js';
+import {
+  ambilDaftarKelas, ambilKelas, ambilDaftarMateri,
+  unggahFileMateri, hapusFileMateri, simpanMateri, hapusMateri, buatTautanFile
+} from '../data.js';
 
-const BUCKET_MATERI = 'materi-files';
 const TIPE_MATERI = ['teks', 'pdf', 'mp3', 'link'];
 const MAKS_UKURAN_FILE = 50 * 1024 * 1024;
 
@@ -11,6 +15,17 @@ const ATURAN_FILE = {
   pdf: { ext: 'pdf', contentType: 'application/pdf', mimes: ['application/pdf'], label: 'PDF' },
   mp3: { ext: 'mp3', contentType: 'audio/mpeg', mimes: ['audio/mpeg', 'audio/mp3'], label: 'MP3' }
 };
+
+// Urutan keburukan status, dipakai untuk menggabungkan status kelas dan status materi.
+const URUTAN_STATUS = { live: 1, sesi: 2, kosong: 3, galat: 4 };
+
+function gabungStatus(a, b) {
+  return (URUTAN_STATUS[b.sumber] || 0) > (URUTAN_STATUS[a.sumber] || 0) ? b : a;
+}
+
+function mati(baca) {
+  return baca ? ` disabled title="${escapeHtml(teks.koneksi.bacaSaja)}"` : '';
+}
 
 // Ambil kelas_id dari URL hash: #/materi?kelas=xxx
 function getKelasId() {
@@ -28,41 +43,67 @@ export async function renderMateri(container) {
   const kelasId = getKelasId();
 
   if (!kelasId) {
-    // Tampilkan pilihan kelas dulu
     await renderPilihKelas(container, profile);
     return;
   }
 
-  // Ambil info kelas
-  const { data: kelas, error: errKelas } = await supabase
-    .from('kelas')
-    .select('id, nama')
-    .eq('id', kelasId)
-    .single();
-
-  if (errKelas || !kelas) {
-    container.innerHTML = `<div class="page-wrap"><p class="error-msg">Kelas tidak ditemukan atau kamu tidak memiliki akses.</p></div>`;
+  const infoKelas = await ambilKelas(profile, kelasId);
+  if (infoKelas.sumber === 'galat') {
+    const pesan = infoKelas.jenis === 'lainnya' || infoKelas.jenis === 'izin'
+      ? teks.materi.kelasTidakDitemukan
+      : infoKelas.error.message;
+    showError(container, pesan);
     return;
   }
 
+  const kelas = infoKelas.data || { id: kelasId, nama: null };
+
+  const infoMateri = await ambilDaftarMateri(profile, kelasId);
+  if (infoMateri.sumber === 'galat') { showError(container, infoMateri.error.message); return; }
+
+  const status = gabungStatus(infoKelas, infoMateri);
+  const materiList = infoMateri.data || [];
+
   if (profile.peran === 'dosen') {
-    await renderMateriDosen(container, profile, kelas);
+    renderMateriDosen(container, profile, kelas, materiList, infoMateri, status);
   } else {
-    await renderMateriMahasiswa(container, profile, kelas);
+    renderMateriMahasiswa(container, kelas, materiList, infoMateri, status);
   }
+}
+
+function judulHalaman(kelas) {
+  return kelas.nama
+    ? `${escapeHtml(teks.materi.judul)} — ${escapeHtml(kelas.nama)}`
+    : escapeHtml(teks.materi.judul);
+}
+
+function daftarAtauKerangka(infoMateri, materiList, kartu, pesanKosong) {
+  if (infoMateri.sumber === 'kosong') return kerangkaDaftar();
+  if (materiList.length === 0) return `<div class="empty-state">${pesanKosong}</div>`;
+  return materiList.map(kartu).join('');
 }
 
 // ─────────────────────────────────────────
 // PILIH KELAS (jika akses /materi tanpa ?kelas=)
 // ─────────────────────────────────────────
 async function renderPilihKelas(container, profile) {
-  let query = supabase.from('kelas').select('id, nama').order('created_at', { ascending: false });
-  if (profile.peran === 'dosen') {
-    query = query.eq('pengajar_id', profile.id);
-  }
+  const hasil = await ambilDaftarKelas(profile);
+  if (hasil.sumber === 'galat') { showError(container, hasil.error.message); return; }
 
-  const { data: kelasList } = await query;
+  const kelasList = hasil.data || [];
   const backUrl = profile.peran === 'dosen' ? '#/dashboard-dosen' : '#/dashboard-mahasiswa';
+
+  let isi;
+  if (hasil.sumber === 'kosong') isi = kerangkaDaftar();
+  else if (kelasList.length === 0) isi = `<div class="empty-state">Belum ada kelas tersedia.</div>`;
+  else {
+    isi = kelasList.map((k) => `
+      <a href="#/materi?kelas=${encodeURIComponent(k.id)}" class="card kelas-card" style="text-decoration:none;display:flex;align-items:center;justify-content:space-between">
+        <h3 style="font-size:1rem">${escapeHtml(k.nama)}</h3>
+        <span style="color:var(--green);font-size:.85rem">Lihat Materi →</span>
+      </a>
+    `).join('');
+  }
 
   container.innerHTML = `
     <div class="page-wrap">
@@ -72,17 +113,8 @@ async function renderPilihKelas(container, profile) {
           <h2>Pilih Kelas</h2>
         </div>
       </div>
-      <div>
-        ${!kelasList || kelasList.length === 0
-          ? `<div class="empty-state">Belum ada kelas tersedia.</div>`
-          : kelasList.map(k => `
-            <a href="#/materi?kelas=${encodeURIComponent(k.id)}" class="card kelas-card" style="text-decoration:none;display:flex;align-items:center;justify-content:space-between">
-              <h3 style="font-size:1rem">${escapeHtml(k.nama)}</h3>
-              <span style="color:var(--green);font-size:.85rem">Lihat Materi →</span>
-            </a>
-          `).join('')
-        }
-      </div>
+      ${bannerKoneksi(hasil)}
+      <div>${isi}</div>
     </div>
   `;
 }
@@ -90,24 +122,19 @@ async function renderPilihKelas(container, profile) {
 // ─────────────────────────────────────────
 // DOSEN
 // ─────────────────────────────────────────
-async function renderMateriDosen(container, profile, kelas) {
-  const { data: materiList, error } = await supabase
-    .from('materi')
-    .select('*')
-    .eq('kelas_id', kelas.id)
-    .order('urutan', { ascending: true });
-
-  if (error) { showError(container, error.message); return; }
+function renderMateriDosen(container, profile, kelas, materiList, infoMateri, status) {
+  const baca = bacaSaja(status);
 
   container.innerHTML = `
     <div class="page-wrap">
       <div class="page-header">
         <div>
           <a href="#/kelas" class="back-link">← Kelas</a>
-          <h2>Materi — ${escapeHtml(kelas.nama)}</h2>
+          <h2>${judulHalaman(kelas)}</h2>
         </div>
-        <button class="btn-primary" id="btn-tambah-materi">+ Tambah Materi</button>
+        <button class="btn-primary" id="btn-tambah-materi"${mati(baca)}>+ Tambah Materi</button>
       </div>
+      ${bannerKoneksi(status)}
 
       <div id="form-materi" class="card form-card" style="display:none">
         <h3 id="form-materi-title">Tambah Materi</h3>
@@ -154,19 +181,17 @@ async function renderMateriDosen(container, profile, kelas) {
       </div>
 
       <div id="daftar-materi">
-        ${materiList.length === 0
-          ? `<div class="empty-state">Belum ada materi. Klik "Tambah Materi" untuk mulai.</div>`
-          : materiList.map(m => kartuMateriDosen(m)).join('')
-        }
+        ${daftarAtauKerangka(infoMateri, materiList, (m) => kartuMateriDosen(m, baca),
+          'Belum ada materi. Klik "Tambah Materi" untuk mulai.')}
       </div>
     </div>
   `;
 
-  setupFormMateri(container, kelas);
+  setupFormMateri(container, profile, kelas);
 
-  // Event delegasi: hapus materi
   document.getElementById('daftar-materi').addEventListener('click', async (e) => {
     if (!e.target.classList.contains('btn-hapus-materi')) return;
+    if (baca) return;
     const materiId = e.target.closest('[data-materi-id]')?.dataset.materiId;
     if (!materiId) return;
     if (!confirm('Hapus materi ini?')) return;
@@ -174,29 +199,17 @@ async function renderMateriDosen(container, profile, kelas) {
     const btn = e.target;
     btn.disabled = true;
 
-    const { data: m, error: errBaca } = await supabase
-      .from('materi').select('file_key').eq('id', materiId).single();
-    if (errBaca) { alert('Gagal membaca materi: ' + errBaca.message); btn.disabled = false; return; }
-
-    // Hapus baris database dulu. Jika gagal, file di Storage tidak disentuh,
-    // sehingga tidak ada materi yang menunjuk ke file yang sudah hilang.
-    const { error: errHapus } = await supabase.from('materi').delete().eq('id', materiId);
-    if (errHapus) { alert('Gagal menghapus materi: ' + errHapus.message); btn.disabled = false; return; }
-
-    if (m?.file_key) {
-      const { error: errFile } = await supabase.storage.from(BUCKET_MATERI).remove([m.file_key]);
-      if (errFile) console.warn('File materi gagal dihapus dari Storage:', errFile.message);
-    }
+    const { error } = await hapusMateri(profile, kelas.id, materiId);
+    if (error) { alert('Gagal menghapus materi: ' + error.message); btn.disabled = false; return; }
 
     await renderMateri(container);
   });
 }
 
-function setupFormMateri(container, kelas) {
+function setupFormMateri(container, profile, kelas) {
   const form = document.getElementById('form-materi');
   const tipeSelect = document.getElementById('input-tipe');
 
-  // Toggle field sesuai tipe
   tipeSelect.addEventListener('change', () => toggleFieldTipe(tipeSelect.value));
 
   document.getElementById('btn-tambah-materi').addEventListener('click', () => {
@@ -208,7 +221,7 @@ function setupFormMateri(container, kelas) {
   });
 
   document.getElementById('btn-simpan-materi').addEventListener('click', async () => {
-    await simpanMateri(container, kelas);
+    await prosesSimpanMateri(container, profile, kelas);
   });
 }
 
@@ -228,7 +241,7 @@ function toggleFieldTipe(tipe) {
   }
 }
 
-async function simpanMateri(container, kelas) {
+async function prosesSimpanMateri(container, profile, kelas) {
   const judul = document.getElementById('input-judul').value.trim();
   const tipe = document.getElementById('input-tipe').value;
   const urutan = parseInt(document.getElementById('input-urutan').value, 10) || 0;
@@ -266,7 +279,6 @@ async function simpanMateri(container, kelas) {
     payload.url_eksternal = url;
 
   } else {
-    // PDF atau MP3 — upload ke Supabase Storage
     const aturan = ATURAN_FILE[tipe];
     const file = document.getElementById('input-file').files[0];
     if (!file) return gagal('Pilih file terlebih dahulu.');
@@ -282,10 +294,7 @@ async function simpanMateri(container, kelas) {
     const fileKey = `${kelas.id}/${Date.now()}-${crypto.randomUUID()}.${aturan.ext}`;
 
     setProgress(50);
-    const { error: errUpload } = await supabase.storage
-      .from(BUCKET_MATERI)
-      .upload(fileKey, file, { cacheControl: '3600', upsert: false, contentType: aturan.contentType });
-
+    const { error: errUpload } = await unggahFileMateri(fileKey, file, aturan.contentType);
     if (errUpload) return gagal('Gagal upload file: ' + errUpload.message);
 
     setProgress(90);
@@ -293,11 +302,10 @@ async function simpanMateri(container, kelas) {
     fileKeyBaru = fileKey;
   }
 
-  const { error } = await supabase.from('materi').insert(payload);
-
+  const { error } = await simpanMateri(profile, payload);
   if (error) {
     // Bersihkan file yang sudah terunggah agar tidak menjadi file yatim.
-    if (fileKeyBaru) await supabase.storage.from(BUCKET_MATERI).remove([fileKeyBaru]);
+    if (fileKeyBaru) await hapusFileMateri([fileKeyBaru]);
     return gagal(error.message);
   }
 
@@ -322,7 +330,7 @@ function resetForm() {
   toggleFieldTipe('teks');
 }
 
-function kartuMateriDosen(m) {
+function kartuMateriDosen(m, baca) {
   const tipe = tipeAman(m.tipe);
   const isi = m.isi_teks || '';
   const url = safeHttpUrl(m.url_eksternal);
@@ -348,7 +356,7 @@ function kartuMateriDosen(m) {
         ${konten}
       </div>
       <div class="materi-actions">
-        <button class="btn-danger btn-sm btn-hapus-materi">Hapus</button>
+        <button class="btn-danger btn-sm btn-hapus-materi"${mati(baca)}>Hapus</button>
       </div>
     </div>
   `;
@@ -357,36 +365,29 @@ function kartuMateriDosen(m) {
 // ─────────────────────────────────────────
 // MAHASISWA
 // ─────────────────────────────────────────
-async function renderMateriMahasiswa(container, profile, kelas) {
-  const { data: materiList, error } = await supabase
-    .from('materi')
-    .select('*')
-    .eq('kelas_id', kelas.id)
-    .order('urutan', { ascending: true });
-
-  if (error) { showError(container, error.message); return; }
+function renderMateriMahasiswa(container, kelas, materiList, infoMateri, status) {
+  const baca = bacaSaja(status);
 
   container.innerHTML = `
     <div class="page-wrap">
       <div class="page-header">
         <div>
           <a href="#/kelas" class="back-link">← Kelas</a>
-          <h2>Materi — ${escapeHtml(kelas.nama)}</h2>
+          <h2>${judulHalaman(kelas)}</h2>
         </div>
       </div>
+      ${bannerKoneksi(status)}
       <div id="daftar-materi">
-        ${materiList.length === 0
-          ? `<div class="empty-state">Belum ada materi di kelas ini.</div>`
-          : materiList.map(m => kartuMateriMahasiswa(m)).join('')
-        }
+        ${daftarAtauKerangka(infoMateri, materiList, (m) => kartuMateriMahasiswa(m, baca),
+          'Belum ada materi di kelas ini.')}
       </div>
     </div>
   `;
 
-  // Event: unduh/buka file PDF dan MP3
+  // Unduh/buka file PDF dan MP3. Signed URL dibuat saat diklik dan TIDAK pernah di-cache.
   document.getElementById('daftar-materi').addEventListener('click', async (e) => {
     const btn = e.target.closest('.btn-unduh');
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
     const fileKey = btn.dataset.fileKey;
 
     btn.disabled = true;
@@ -396,18 +397,16 @@ async function renderMateriMahasiswa(container, profile, kelas) {
     // popup blocker, terutama di browser mobile; URL baru diisi setelah signed URL siap.
     const jendela = window.open('', '_blank');
 
-    const { data, error } = await supabase.storage
-      .from(BUCKET_MATERI)
-      .createSignedUrl(fileKey, 300); // berlaku 5 menit
+    const { url, error } = await buatTautanFile(fileKey);
 
-    if (error || !data?.signedUrl) {
+    if (error) {
       if (jendela) jendela.close();
-      alert('Gagal membuat tautan: ' + (error?.message || 'tautan tidak tersedia'));
+      alert('Gagal membuat tautan: ' + error.message);
     } else if (jendela) {
       jendela.opener = null;
-      jendela.location.href = data.signedUrl;
+      jendela.location.href = url;
     } else {
-      window.location.href = data.signedUrl;
+      window.location.href = url;
     }
 
     btn.disabled = false;
@@ -415,7 +414,7 @@ async function renderMateriMahasiswa(container, profile, kelas) {
   });
 }
 
-function kartuMateriMahasiswa(m) {
+function kartuMateriMahasiswa(m, baca) {
   const tipe = tipeAman(m.tipe);
   let konten = '';
 
@@ -427,7 +426,9 @@ function kartuMateriMahasiswa(m) {
       ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-sm" style="margin-top:.5rem;display:inline-block">Buka Tautan →</a>`
       : `<p class="hint">Tautan tidak valid.</p>`;
   } else if (m.file_key) {
-    konten = `<button class="btn-primary btn-sm btn-unduh" data-file-key="${escapeHtml(m.file_key)}" style="margin-top:.5rem">Unduh / Buka</button>`;
+    konten = baca
+      ? `<button class="btn-primary btn-sm btn-unduh" disabled title="${escapeHtml(teks.koneksi.perluKoneksi)}" style="margin-top:.5rem">${escapeHtml(teks.koneksi.perluKoneksi)}</button>`
+      : `<button class="btn-primary btn-sm btn-unduh" data-file-key="${escapeHtml(m.file_key)}" style="margin-top:.5rem">Unduh / Buka</button>`;
   }
 
   return `

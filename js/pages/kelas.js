@@ -1,8 +1,15 @@
-import { supabase } from '../supabase.js';
 import { getProfile } from '../auth.js';
-import { escapeHtml, buatKodeKelas, formatTanggal } from '../utils.js';
+import { escapeHtml, formatTanggal } from '../utils.js';
+import { teks } from '../teks.js';
+import { bannerKoneksi, kerangkaDaftar, placeholderSensitif, bacaSaja } from '../koneksi.js';
+import {
+  ambilDaftarKelas, ambilAnggotaKelas, buatKelas, hapusKelas, gabungKelas, keluarkanAnggota
+} from '../data.js';
 
-const BUCKET_MATERI = 'materi-files';
+// Atribut untuk tombol yang dinonaktifkan saat koneksi terbatas (mode baca saja).
+function mati(baca) {
+  return baca ? ` disabled title="${escapeHtml(teks.koneksi.bacaSaja)}"` : '';
+}
 
 export async function renderKelas(container) {
   const profile = await getProfile();
@@ -19,13 +26,16 @@ export async function renderKelas(container) {
 // DOSEN
 // ─────────────────────────────────────────
 async function renderKelasDosen(container, profile) {
-  const { data: kelasList, error } = await supabase
-    .from('kelas')
-    .select('*')
-    .eq('pengajar_id', profile.id)
-    .order('created_at', { ascending: false });
+  const hasil = await ambilDaftarKelas(profile);
+  if (hasil.sumber === 'galat') { showError(container, hasil.error.message); return; }
 
-  if (error) { showError(container, error.message); return; }
+  const kelasList = hasil.data || [];
+  const baca = bacaSaja(hasil);
+
+  let daftar;
+  if (hasil.sumber === 'kosong') daftar = kerangkaDaftar();
+  else if (kelasList.length === 0) daftar = `<div class="empty-state">Belum ada kelas. Klik "Buat Kelas" untuk mulai.</div>`;
+  else daftar = kelasList.map((k) => kartuKelasDosen(k, baca)).join('');
 
   container.innerHTML = `
     <div class="page-wrap">
@@ -34,8 +44,9 @@ async function renderKelasDosen(container, profile) {
           <a href="#/dashboard-dosen" class="back-link">← Dashboard</a>
           <h2>Kelas Saya</h2>
         </div>
-        <button class="btn-primary" id="btn-buat-kelas">+ Buat Kelas</button>
+        <button class="btn-primary" id="btn-buat-kelas"${mati(baca)}>+ Buat Kelas</button>
       </div>
+      ${bannerKoneksi(hasil)}
 
       <div id="form-buat-kelas" class="card form-card" style="display:none">
         <h3>Buat Kelas Baru</h3>
@@ -51,16 +62,10 @@ async function renderKelasDosen(container, profile) {
         <p class="error-msg" id="err-kelas"></p>
       </div>
 
-      <div id="daftar-kelas">
-        ${kelasList.length === 0
-          ? `<div class="empty-state">Belum ada kelas. Klik "Buat Kelas" untuk mulai.</div>`
-          : kelasList.map(k => kartuKelasDosen(k)).join('')
-        }
-      </div>
+      <div id="daftar-kelas">${daftar}</div>
     </div>
   `;
 
-  // Toggle form
   document.getElementById('btn-buat-kelas').addEventListener('click', () => {
     const form = document.getElementById('form-buat-kelas');
     form.style.display = form.style.display === 'none' ? 'block' : 'none';
@@ -69,7 +74,6 @@ async function renderKelasDosen(container, profile) {
     document.getElementById('form-buat-kelas').style.display = 'none';
   });
 
-  // Simpan kelas baru
   document.getElementById('btn-simpan-kelas').addEventListener('click', async () => {
     const nama = document.getElementById('input-nama-kelas').value.trim();
     const errEl = document.getElementById('err-kelas');
@@ -80,9 +84,9 @@ async function renderKelasDosen(container, profile) {
     btn.textContent = 'Menyimpan...';
     errEl.textContent = '';
 
-    const errInsert = await insertKelasDenganKode(nama, profile.id);
-    if (errInsert) {
-      errEl.textContent = errInsert.message;
+    const { error } = await buatKelas(profile, nama);
+    if (error) {
+      errEl.textContent = error.message;
       btn.disabled = false;
       btn.textContent = 'Simpan';
       return;
@@ -92,36 +96,37 @@ async function renderKelasDosen(container, profile) {
     await renderKelas(container);
   });
 
-  // Event delegasi: lihat anggota, hapus kelas, salin kode
   document.getElementById('daftar-kelas').addEventListener('click', async (e) => {
+    const tombol = e.target.closest('button');
+    if (!tombol) return;
     const kelasId = e.target.closest('[data-kelas-id]')?.dataset.kelasId;
     if (!kelasId) return;
 
-    if (e.target.classList.contains('btn-lihat-anggota')) {
-      await tampilAnggota(kelasId);
+    if (tombol.classList.contains('btn-lihat-anggota')) {
+      if (baca) return;
+      await tampilAnggota(profile, kelasId);
     }
 
-    if (e.target.classList.contains('btn-hapus-kelas')) {
+    if (tombol.classList.contains('btn-hapus-kelas')) {
+      if (baca) return;
       if (!confirm('Hapus kelas ini? Semua data di dalamnya akan ikut terhapus.')) return;
-      const btn = e.target;
-      btn.disabled = true;
+      tombol.disabled = true;
 
-      const errHapus = await hapusKelasBeserta(kelasId);
-      if (errHapus) {
-        alert('Gagal menghapus kelas: ' + errHapus.message);
-        btn.disabled = false;
+      const { error } = await hapusKelas(profile, kelasId);
+      if (error) {
+        alert('Gagal menghapus kelas: ' + error.message);
+        tombol.disabled = false;
         return;
       }
       await renderKelas(container);
     }
 
-    if (e.target.classList.contains('btn-salin-kode')) {
-      const btn = e.target;
-      const kode = btn.dataset.kode;
+    if (tombol.classList.contains('btn-salin-kode')) {
+      const kode = tombol.dataset.kode;
       try {
         await navigator.clipboard.writeText(kode);
-        btn.textContent = 'Tersalin!';
-        setTimeout(() => { btn.textContent = 'Salin Kode'; }, 1500);
+        tombol.textContent = 'Tersalin!';
+        setTimeout(() => { tombol.textContent = 'Salin Kode'; }, 1500);
       } catch {
         alert('Tidak dapat menyalin otomatis. Kode kelas: ' + kode);
       }
@@ -129,43 +134,7 @@ async function renderKelasDosen(container, profile) {
   });
 }
 
-// Mengulang dengan kode baru hanya jika terjadi bentrok kode (unique violation 23505).
-async function insertKelasDenganKode(nama, pengajarId) {
-  let errTerakhir = null;
-  for (let percobaan = 0; percobaan < 5; percobaan++) {
-    const { error } = await supabase.from('kelas').insert({
-      nama,
-      kode: buatKodeKelas(),
-      pengajar_id: pengajarId
-    });
-    if (!error) return null;
-    errTerakhir = error;
-    if (error.code !== '23505') break;
-  }
-  return errTerakhir;
-}
-
-// File materi dihapus dari Storage LEBIH DULU, karena policy Storage memeriksa
-// bahwa kelas pemilik file masih ada. Jika penghapusan file gagal, kelas tidak disentuh.
-async function hapusKelasBeserta(kelasId) {
-  const { data: daftarFile, error: errBaca } = await supabase
-    .from('materi')
-    .select('file_key')
-    .eq('kelas_id', kelasId)
-    .not('file_key', 'is', null);
-  if (errBaca) return errBaca;
-
-  const keys = (daftarFile || []).map(f => f.file_key).filter(Boolean);
-  if (keys.length > 0) {
-    const { error: errFile } = await supabase.storage.from(BUCKET_MATERI).remove(keys);
-    if (errFile) return errFile;
-  }
-
-  const { error } = await supabase.from('kelas').delete().eq('id', kelasId);
-  return error || null;
-}
-
-function kartuKelasDosen(k) {
+function kartuKelasDosen(k, baca) {
   return `
     <div class="card kelas-card" data-kelas-id="${escapeHtml(k.id)}">
       <div class="kelas-info">
@@ -178,41 +147,47 @@ function kartuKelasDosen(k) {
         <p class="muted">Dibuat ${formatTanggal(k.created_at)}</p>
       </div>
       <div class="kelas-actions">
-        <button class="btn-secondary btn-sm btn-lihat-anggota">Lihat Anggota</button>
-        <button class="btn-danger btn-sm btn-hapus-kelas">Hapus</button>
+        <button class="btn-secondary btn-sm btn-lihat-anggota"${mati(baca)}>Lihat Anggota</button>
+        <button class="btn-danger btn-sm btn-hapus-kelas"${mati(baca)}>Hapus</button>
       </div>
     </div>
   `;
 }
 
-async function tampilAnggota(kelasId) {
-  const { data, error } = await supabase
-    .from('anggota_kelas')
-    .select('mahasiswa_id, joined_at, profiles(nama, email)')
-    .eq('kelas_id', kelasId);
+// Daftar anggota berisi nama dan email orang lain (SENSITIF): tidak pernah di-cache.
+// Saat internet/database bermasalah, yang tampil hanya placeholder.
+async function tampilAnggota(profile, kelasId) {
+  const hasil = await ambilAnggotaKelas(profile, kelasId);
+  if (hasil.sumber === 'galat') { alert('Gagal memuat anggota: ' + hasil.error.message); return; }
 
-  if (error) { alert('Gagal memuat anggota: ' + error.message); return; }
+  let judul = 'Daftar Anggota';
+  let isi;
 
-  // Nama mahasiswa dapat diubah oleh mahasiswa sendiri, jadi WAJIB di-escape.
-  const isi = data.length === 0
-    ? '<p class="muted">Belum ada mahasiswa yang bergabung.</p>'
-    : `<table class="tabel-anggota">
-        <thead><tr><th>Nama</th><th>Email</th><th>Bergabung</th><th></th></tr></thead>
-        <tbody>
-          ${data.map(a => `
-            <tr>
-              <td>${escapeHtml(a.profiles?.nama ?? '-')}</td>
-              <td>${escapeHtml(a.profiles?.email ?? '-')}</td>
-              <td>${formatTanggal(a.joined_at)}</td>
-              <td><button class="btn-danger btn-sm btn-keluarkan"
-                data-kelas-id="${escapeHtml(kelasId)}"
-                data-mahasiswa-id="${escapeHtml(a.mahasiswa_id)}">Keluarkan</button></td>
-            </tr>
-          `).join('')}
-        </tbody>
-      </table>`;
+  if (hasil.sumber !== 'live') {
+    isi = placeholderSensitif(hasil.jenis);
+  } else {
+    const data = hasil.data || [];
+    judul = `Daftar Anggota (${data.length} mahasiswa)`;
+    // Nama mahasiswa dapat diubah oleh mahasiswa sendiri, jadi WAJIB di-escape.
+    isi = data.length === 0
+      ? '<p class="muted">Belum ada mahasiswa yang bergabung.</p>'
+      : `<table class="tabel-anggota">
+          <thead><tr><th>Nama</th><th>Email</th><th>Bergabung</th><th></th></tr></thead>
+          <tbody>
+            ${data.map((a) => `
+              <tr>
+                <td>${escapeHtml(a.profiles?.nama ?? '-')}</td>
+                <td>${escapeHtml(a.profiles?.email ?? '-')}</td>
+                <td>${formatTanggal(a.joined_at)}</td>
+                <td><button class="btn-danger btn-sm btn-keluarkan"
+                  data-kelas-id="${escapeHtml(kelasId)}"
+                  data-mahasiswa-id="${escapeHtml(a.mahasiswa_id)}">Keluarkan</button></td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>`;
+  }
 
-  // Tampilkan sebagai modal sederhana
   let modal = document.getElementById('modal-anggota');
   if (!modal) {
     modal = document.createElement('div');
@@ -224,7 +199,7 @@ async function tampilAnggota(kelasId) {
   modal.innerHTML = `
     <div class="modal-box">
       <div class="modal-header">
-        <h3>Daftar Anggota (${data.length} mahasiswa)</h3>
+        <h3>${escapeHtml(judul)}</h3>
         <button id="btn-tutup-modal">✕</button>
       </div>
       <div class="modal-body">${isi}</div>
@@ -236,16 +211,13 @@ async function tampilAnggota(kelasId) {
     modal.style.display = 'none';
   });
 
-  modal.querySelectorAll('.btn-keluarkan').forEach(btn => {
+  modal.querySelectorAll('.btn-keluarkan').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!confirm('Keluarkan mahasiswa ini dari kelas?')) return;
-      const { error: errKeluar } = await supabase.from('anggota_kelas')
-        .delete()
-        .eq('kelas_id', btn.dataset.kelasId)
-        .eq('mahasiswa_id', btn.dataset.mahasiswaId);
-      if (errKeluar) { alert('Gagal mengeluarkan anggota: ' + errKeluar.message); return; }
+      const { error } = await keluarkanAnggota(btn.dataset.kelasId, btn.dataset.mahasiswaId);
+      if (error) { alert('Gagal mengeluarkan anggota: ' + error.message); return; }
       modal.style.display = 'none';
-      await tampilAnggota(kelasId);
+      await tampilAnggota(profile, kelasId);
     });
   });
 }
@@ -254,13 +226,16 @@ async function tampilAnggota(kelasId) {
 // MAHASISWA
 // ─────────────────────────────────────────
 async function renderKelasMahasiswa(container, profile) {
-  const { data: kelasList, error } = await supabase
-    .from('kelas')
-    .select('*, anggota_kelas!inner(mahasiswa_id, joined_at)')
-    .eq('anggota_kelas.mahasiswa_id', profile.id)
-    .order('created_at', { ascending: false });
+  const hasil = await ambilDaftarKelas(profile);
+  if (hasil.sumber === 'galat') { showError(container, hasil.error.message); return; }
 
-  if (error) { showError(container, error.message); return; }
+  const kelasList = hasil.data || [];
+  const baca = bacaSaja(hasil);
+
+  let daftar;
+  if (hasil.sumber === 'kosong') daftar = kerangkaDaftar();
+  else if (kelasList.length === 0) daftar = `<div class="empty-state">Belum bergabung ke kelas apapun. Minta kode kelas ke dosen.</div>`;
+  else daftar = kelasList.map((k) => kartuKelasMahasiswa(k)).join('');
 
   container.innerHTML = `
     <div class="page-wrap">
@@ -269,8 +244,9 @@ async function renderKelasMahasiswa(container, profile) {
           <a href="#/dashboard-mahasiswa" class="back-link">← Dashboard</a>
           <h2>Kelas Saya</h2>
         </div>
-        <button class="btn-primary" id="btn-gabung-kelas">+ Gabung Kelas</button>
+        <button class="btn-primary" id="btn-gabung-kelas"${mati(baca)}>+ Gabung Kelas</button>
       </div>
+      ${bannerKoneksi(hasil)}
 
       <div id="form-gabung-kelas" class="card form-card" style="display:none">
         <h3>Gabung dengan Kode Kelas</h3>
@@ -286,12 +262,7 @@ async function renderKelasMahasiswa(container, profile) {
         <p class="error-msg" id="err-gabung"></p>
       </div>
 
-      <div id="daftar-kelas">
-        ${kelasList.length === 0
-          ? `<div class="empty-state">Belum bergabung ke kelas apapun. Minta kode kelas ke dosen.</div>`
-          : kelasList.map(k => kartuKelasMahasiswa(k)).join('')
-        }
-      </div>
+      <div id="daftar-kelas">${daftar}</div>
     </div>
   `;
 
@@ -314,11 +285,9 @@ async function renderKelasMahasiswa(container, profile) {
     btn.textContent = 'Menggabungkan...';
     errEl.textContent = '';
 
-    // Bergabung melalui RPC atomik; mahasiswa tidak memiliki INSERT langsung.
-    const { error: errGabung } = await supabase.rpc('gabung_kelas_by_kode', { p_kode: kode });
-
-    if (errGabung) {
-      errEl.textContent = errGabung.message;
+    const { error } = await gabungKelas(profile, kode);
+    if (error) {
+      errEl.textContent = error.message;
       btn.disabled = false;
       btn.textContent = 'Gabung';
       return;
@@ -344,9 +313,6 @@ function kartuKelasMahasiswa(k) {
   `;
 }
 
-// ─────────────────────────────────────────
-// HELPER
-// ─────────────────────────────────────────
 function showError(container, msg) {
   container.innerHTML = `<div class="page-wrap"><p class="error-msg">${escapeHtml(msg)}</p></div>`;
 }
