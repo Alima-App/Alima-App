@@ -1,4 +1,6 @@
-import { getProfile } from './auth.js';
+import { getProfile, adaSesiTersimpan } from './auth.js';
+import { jenisKegagalan } from './koneksi.js';
+import { teks } from './teks.js';
 import { escapeHtml } from './utils.js';
 
 const app = document.getElementById('app');
@@ -12,15 +14,23 @@ export async function navigate() {
   navigating = true;
   try {
     const hash = location.hash || '#/login';
+    const halamanAuth = hash === '#/login' || hash === '#/' || hash === '#/daftar';
+
+    // Belum ada sesi tersimpan: tampilkan login/daftar langsung dari teks lokal,
+    // tanpa memuat pustaka Supabase dan tanpa jaringan.
+    if (halamanAuth && !adaSesiTersimpan()) {
+      await tampilkanLogin(hash === '#/daftar');
+      return;
+    }
+
     const profile = await getProfile();
 
-    if (hash === '#/login' || hash === '#/' || hash === '#/daftar') {
+    if (halamanAuth) {
       if (profile) {
         location.hash = profile.peran === 'dosen' ? '#/dashboard-dosen' : '#/dashboard-mahasiswa';
         return;
       }
-      const { renderLogin } = await import('./pages/login-production.js');
-      renderLogin(app, hash === '#/daftar');
+      await tampilkanLogin(hash === '#/daftar');
       return;
     }
 
@@ -46,16 +56,30 @@ export async function navigate() {
 
     showPlaceholder();
   } catch (error) {
-    app.innerHTML = `<main class="preview-page"><div class="preview-card"><h1>Aplikasi tidak dapat dimuat</h1><p>${escapeHtml(error.message || error)}</p><button class="login-submit" id="retry">Coba lagi</button></div></main>`;
-    app.querySelector('#retry')?.addEventListener('click', () => location.reload());
+    const jenis = jenisKegagalan(error);
+    if (jenis === 'jaringan' || jenis === 'server') tampilkanTerputus();
+    else tampilkanError(error);
   } finally {
     navigating = false;
     if (pending) { pending = false; navigate(); }
   }
 }
 
+async function tampilkanLogin(isDaftar) {
+  const { renderLogin } = await import('./pages/login-production.js');
+  renderLogin(app, isDaftar);
+}
+
+function tampilkanTerputus() {
+  app.innerHTML = `<main class="preview-page"><div class="preview-card"><h1>${escapeHtml(teks.koneksi.judulTerputus)}</h1><p>${escapeHtml(teks.koneksi.isiTerputus)}</p><button class="login-submit" type="button" data-aksi="coba-lagi">${escapeHtml(teks.koneksi.cobaLagi)}</button></div></main>`;
+}
+
+function tampilkanError(error) {
+  app.innerHTML = `<main class="preview-page"><div class="preview-card"><h1>${escapeHtml(teks.umum.judulError)}</h1><p>${escapeHtml((error && error.message) || error)}</p><button class="login-submit" type="button" data-aksi="coba-lagi">${escapeHtml(teks.koneksi.cobaLagi)}</button></div></main>`;
+}
+
 function showPlaceholder() {
-  app.innerHTML = `<main class="preview-page"><a href="#/dashboard">← Kembali ke dashboard</a><div class="preview-card"><span class="eyebrow">SEGERA HADIR</span><h1>Fitur sedang disiapkan</h1><p>Halaman ini belum tersedia. Fitur sedang dalam pengembangan.</p></div></main>`;
+  app.innerHTML = `<main class="preview-page"><a href="#/dashboard">${escapeHtml(teks.umum.kembaliDashboard)}</a><div class="preview-card"><span class="eyebrow">${escapeHtml(teks.umum.segera)}</span><h1>${escapeHtml(teks.umum.fiturDisiapkan)}</h1><p>${escapeHtml(teks.umum.belumTersedia)}</p></div></main>`;
 }
 
 window.addEventListener('hashchange', navigate);
